@@ -148,6 +148,9 @@ pub(crate) async fn run(node: Node) {
             && heartbeat_ok
             && (node.settings().query.is_none() || query_ok);
         node.inner.registered.store(registered, Ordering::SeqCst);
+        if registered {
+            node.inner.registered_once.store(true, Ordering::SeqCst);
+        }
 
         let node_registered = lock(&node.inner.registration).node_registered;
         let mut wake = Instant::now() + TICK;

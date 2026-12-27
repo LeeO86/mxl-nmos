@@ -44,6 +44,7 @@ pub(crate) struct Inner {
     pub activation_lock: tokio::sync::Mutex<()>,
     pub registration: Mutex<RegistrationState>,
     pub registered: AtomicBool,
+    pub registered_once: AtomicBool,
     pub shutdown: AtomicBool,
     pub started: AtomicBool,
     pub changed: Notify,
@@ -97,6 +98,7 @@ impl Node {
                 activation_lock: tokio::sync::Mutex::new(()),
                 registration: Mutex::new(RegistrationState::default()),
                 registered: AtomicBool::new(false),
+                registered_once: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
                 started: AtomicBool::new(false),
                 changed: Notify::new(),
@@ -196,11 +198,18 @@ impl Node {
 
     /// Set the active state of a Sender or Receiver from the application, for
     /// example when its own configuration connects or stops it (no callback).
-    /// Updates the IS-04 `subscription` and `version`.
+    /// Updates the IS-04 `subscription` and, when something changed, `version`.
+    ///
+    /// After a format change of an output, call [`Node::insert_sender`] with the new
+    /// `mxl_flow_id`, then [`Node::set_staged`] and this. Without `set_staged`, the
+    /// next PATCH that leaves out `transport_params` activates the old flow again.
     pub fn set_active(&self, role: Role, key: &str, active: ActiveConnection) -> Result<(), Error> {
         self.mutate(|m| {
             let conn = m.conn_mut(role, key).ok_or_else(|| unknown(role, key))?;
-            conn.active = active;
+            if conn.active != active {
+                conn.active = active;
+                m.touch(resource_type(role), key);
+            }
             Ok(())
         })
     }
@@ -826,9 +835,18 @@ impl Node {
 
     /// True while the node is registered: the last registration and heartbeat
     /// succeeded and, when a Query API is configured, the Query API lists the
-    /// node. Use it for `/readyz` only; liveness must never depend on it.
+    /// node. This is the current state, for the body of `/readyz` and a metric. The
+    /// status code of `/readyz` uses [`Node::was_registered`]; liveness must never
+    /// depend on either.
     pub fn is_registered(&self) -> bool {
         self.inner.registered.load(Ordering::SeqCst)
+    }
+
+    /// True once [`Node::is_registered`] has been true since the node was created. It
+    /// stays true when the registry is lost later. Without a registry
+    /// ([`Node::registration_required`] is false) it stays false.
+    pub fn was_registered(&self) -> bool {
+        self.inner.registered_once.load(Ordering::SeqCst)
     }
 
     /// Whether the node registers with a registry (static or DNS-SD).

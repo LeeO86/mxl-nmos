@@ -3,7 +3,9 @@
 //! Every response carries CORS headers, errors and `OPTIONS` included; the AMWA
 //! IS-04-01 suite checks them.
 
+use std::future::IntoFuture;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -14,8 +16,11 @@ use axum::Router;
 use serde_json::Value;
 use tower_http::cors::{Any, CorsLayer};
 
-use crate::node::Node;
+use crate::node::{api_error, Node};
 use crate::Error;
+
+/// A client that never finishes its request must not hold up the end of the process.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 const ALLOWED_METHODS: &str = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
 
@@ -57,14 +62,22 @@ impl Server {
         self.listener.local_addr()
     }
 
-    /// Serve until the node shuts down.
+    /// Serve until the node shuts down. Open requests then get one second to finish.
     pub async fn run(self) -> std::io::Result<()> {
         let mut shutdown = self.node.inner.shutdown_signal.subscribe();
-        axum::serve(self.listener, self.node.router())
+        let mut deadline = shutdown.clone();
+        let serve = axum::serve(self.listener, self.node.router())
             .with_graceful_shutdown(async move {
                 let _ = shutdown.wait_for(|stopped| *stopped).await;
             })
-            .await
+            .into_future();
+        tokio::select! {
+            result = serve => result,
+            () = async {
+                let _ = deadline.wait_for(|stopped| *stopped).await;
+                tokio::time::sleep(SHUTDOWN_GRACE).await;
+            } => Ok(()),
+        }
     }
 }
 
@@ -83,7 +96,7 @@ fn cors_layer() -> CorsLayer {
             Method::OPTIONS,
         ])
         .allow_headers([header::ACCEPT, header::AUTHORIZATION, header::CONTENT_TYPE])
-        .max_age(std::time::Duration::from_secs(3600))
+        .max_age(Duration::from_secs(3600))
 }
 
 async fn dispatch(State(node): State<Node>, method: Method, uri: Uri, body: Bytes) -> Response {
@@ -94,7 +107,13 @@ async fn dispatch(State(node): State<Node>, method: Method, uri: Uri, body: Byte
             .insert(header::ALLOW, HeaderValue::from_static(ALLOWED_METHODS));
         return response;
     }
-    let (status, value) = node.dispatch(method.as_str(), uri.path(), &body).await;
+    // In a task of its own: a client that goes away must not stop an activation half
+    // way, or `/active` shows the old state while the application uses the new one.
+    let path = uri.path().to_string();
+    let task = tokio::spawn(async move { node.dispatch(method.as_str(), &path, &body).await });
+    let (status, value) = task
+        .await
+        .unwrap_or_else(|err| api_error(500, &format!("the request failed: {err}")));
     json_response(status, value, uri.path())
 }
 
