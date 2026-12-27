@@ -81,8 +81,8 @@ mod tests {
 
     #[test]
     fn seed_ids_are_stable() {
-        let node = node_id_from_seed("sport-sa-strom");
-        assert_eq!(node, node_id_from_seed("sport-sa-strom"));
+        let node = node_id_from_seed("show-a-strom");
+        assert_eq!(node, node_id_from_seed("show-a-strom"));
         assert_ne!(node, node_id_from_seed("other"));
         assert_eq!(
             resource_id(node, "sender", "a"),

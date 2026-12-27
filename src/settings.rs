@@ -352,9 +352,9 @@ mod tests {
     #[test]
     fn platform_names_are_applied() {
         let (s, used) = apply(&[
-            ("NMOS_SEED", "sport-sa-mix1"),
+            ("NMOS_SEED", "show-a-mix1"),
             ("NMOS_LABEL", "Mixer 1"),
-            ("NMOS_TAGS", r#"{"urn:x-example:production":["sport-sa"]}"#),
+            ("NMOS_TAGS", r#"{"urn:x-example:production":["show-a"]}"#),
             ("NMOS_DNS_SD", "false"),
             ("NMOS_HOST_ADDRESS", "10.1.2.3"),
             ("NMOS_PORT", "4000"),
@@ -362,9 +362,9 @@ mod tests {
             ("NMOS_REGISTRY_PORT", "8010"),
         ])
         .unwrap();
-        assert_eq!(s.seed.as_deref(), Some("sport-sa-mix1"));
+        assert_eq!(s.seed.as_deref(), Some("show-a-mix1"));
         assert_eq!(s.label, "Mixer 1");
-        assert_eq!(s.tags["urn:x-example:production"], vec!["sport-sa"]);
+        assert_eq!(s.tags["urn:x-example:production"], vec!["show-a"]);
         assert!(!s.dns_sd);
         assert_eq!(s.host, Some(Ipv4Addr::new(10, 1, 2, 3)));
         assert_eq!(s.port, 4000);

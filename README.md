@@ -53,7 +53,8 @@ node.restore(load_from_config()).await;        // G9: re-applies connections via
 let server = node.bind(([0, 0, 0, 0], node.settings().port).into()).await?; // Err → exit 75
 node.start_registration();
 tokio::spawn(server.run());                    // or merge node.router() into your own axum app
-// /readyz: node.is_registered(). /livez must not depend on it.
+// /readyz: 503 until node.was_registered(), and node.is_registered() in the body.
+// /livez depends on neither.
 // SIGTERM: node.shutdown(timeout).await deletes every resource, the Node last.
 ```
 
@@ -82,6 +83,9 @@ also fill `Settings` itself (Strom does, to keep its own aliases and config file
 | `NMOS_QUERY_ADDRESS`, `NMOS_QUERY_PORT` | registry address, registration port + 1 | Query API used for readiness; the address is an IPv4 literal or a DNS name. |
 | `NMOS_DNS_SD` | `false` | mDNS registry browsing and node advertisement. Needs the `dns-sd` feature; off means neither, and nothing needs Avahi or D-Bus. |
 
+Requests to the registry and the Query API follow `HTTP_PROXY` (also `ALL_PROXY`), like any
+HTTP client in the container. Where one is set, list the registry in `NO_PROXY`.
+
 Other `Settings` fields with their defaults: `heartbeat` 5 s, `activation_timeout`
 2 s, `registry_timeout` 2 s, `registration` true, `https` false, `id_path` (file for a
 random node id when there is no seed), `service_name_prefix` (mDNS instance name).
@@ -99,7 +103,13 @@ random node id when there is no seed), `service_name_prefix` (mDNS instance name
   took the parameters, not that media flows: a Receiver whose flow does not exist yet is
   accepted and waits for it. Only on `Ok` does the crate update `active`, the IS-04
   `subscription` and `version`. `Err(Rejected)` or the timeout answers 500 with the
-  reason and leaves `active` unchanged. Nothing is restarted by the crate.
+  reason and leaves `active` unchanged. Nothing is restarted by the crate. After the
+  timeout the callback's future is dropped, so it must not have switched already. A
+  client that closes the connection does not stop an activation.
+- **Format change of an output.** Insert the new Flow, insert the Sender again with the
+  new `flow_key` and `mxl_flow_id`, erase the old Flow, then call `set_staged` and
+  `set_active`: `insert_sender` keeps the connection state, so without the last two IS-05
+  still names the old MXL flow.
 - **`master_enable: false`** is a normal activation, not a reject.
 - **`auto`.** A Sender's `auto` resolves to its configured `mxl_domain_id` /
   `mxl_flow_id` (a Sender without a configured flow id gets a random one, once), else
@@ -122,13 +132,21 @@ random node id when there is no seed), `service_name_prefix` (mDNS instance name
   the old Node and registers afresh. Failures back off from 1 s, doubling to 10 s, or move
   to the next registry found by DNS-SD.
 - **Readiness vs liveness.** `is_registered()` is true when the last registration and
-  heartbeat succeeded and, with a Query API configured, the Query API lists the node. It is
-  for `/readyz` only; nothing in the crate makes liveness depend on the registry.
+  heartbeat succeeded and, with a Query API configured, the Query API lists the node.
+  `was_registered()` is true from the first time on and stays true when the registry is
+  lost: it decides the status code of `/readyz`, `is_registered()` goes into its body and a
+  metric. Without a registry (`registration_required()` is false) both stay false. Nothing
+  in the crate makes liveness depend on the registry.
 - **Shutdown.** `shutdown(timeout)` stops registering and DELETEs every resource, the Node
-  last, within the timeout (G8).
+  last, within the timeout (G8). `Server::run` ends at most one second later, also when a
+  client never finished its request.
 - **Persistence (G9).** `connections()` returns the active state of every Sender and
   Receiver (serde); `on_connections_changed` is called after each activation;
   `restore()` re-applies saved connections through the callback at start.
+
+[`docs/contract-conformance.md`](docs/contract-conformance.md) lists, for every NMOS
+requirement of the media function contract, what the crate does and what the function
+has to do.
 
 ## Tests
 

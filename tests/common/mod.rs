@@ -167,7 +167,7 @@ pub fn settings() -> Settings {
     settings.activation_timeout = Duration::from_millis(500);
     settings
         .tags
-        .insert("urn:x-example:production".into(), vec!["sport-sa".into()]);
+        .insert("urn:x-example:production".into(), vec!["show-a".into()]);
     settings
 }
 

@@ -106,7 +106,8 @@ any other application model.
   order.
 - **CORS** headers on every Node API and Connection API response, including errors and
   OPTIONS. The AMWA IS-04-01 suite checks them.
-- **Readiness vs liveness:** `is_registered()` feeds `/readyz` only. Nothing in the
+- **Readiness vs liveness:** `was_registered()` (registered at least once since the start)
+  and `is_registered()` (now, for the body) feed `/readyz` only. Nothing in the
   crate may make an application's liveness depend on the registry, because a
   restarting registry must not restart every pod.
 - **Bulk activations** call the callback once per resource. Document whether one reject
