@@ -648,3 +648,77 @@ async fn a_receiver_without_sender_id_is_active_on_is04_too() {
     assert_eq!(calls.len(), 4);
     assert!(calls.iter().all(|c| c.mxl_flow_id == Some(flow)));
 }
+
+/// A node whose callback always panics.
+fn panicking() -> mxl_nmos::Node {
+    let implementation =
+        mxl_nmos::NodeImplementation::new(|_| Box::pin(async { panic!("bug in the application") }))
+            .domains(domains)
+            .clock(TestClock::new(BASE));
+    let node = mxl_nmos::Node::new(settings(), implementation).unwrap();
+    build(&node);
+    node
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panic_in_a_scheduled_activation_does_not_lock_the_port() {
+    let node = panicking();
+    let id = node.resource_id(mxl_nmos::ResourceType::Sender, "video-out");
+    let uri = format!("/x-nmos/connection/v1.2/single/senders/{id}/staged");
+    let body = json!({"master_enable": false,
+        "activation": {"mode": "activate_scheduled_relative", "requested_time": "1:0"}});
+    let (status, _, _) = call(&node.router(), "PATCH", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let body = json!({"master_enable": true});
+    let (status, _, body) = call(&node.router(), "PATCH", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        node.active(Role::Sender, "video-out")
+            .unwrap()
+            .master_enable
+    );
+}
+
+#[tokio::test]
+async fn a_panic_in_a_bulk_request_fails_only_its_entry() {
+    let node = panicking();
+    let id = node.resource_id(mxl_nmos::ResourceType::Sender, "video-out");
+    let (status, _, body) = call(
+        &node.router(),
+        "POST",
+        "/x-nmos/connection/v1.2/bulk/senders",
+        Some(json!([
+            {"id": id.to_string(), "params": {"activation": {"mode": "activate_immediate"}}},
+            {"id": id.to_string(), "params": {"master_enable": true}}
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["code"], 500, "{body}");
+    assert_eq!(body[1]["code"], 200, "{body}");
+}
+
+#[tokio::test]
+async fn a_panic_while_saving_does_not_fail_the_activation() {
+    let implementation = mxl_nmos::NodeImplementation::new(|_| Box::pin(async { Ok(()) }))
+        .domains(domains)
+        .on_connections_changed(|_| panic!("disk full"));
+    let node = mxl_nmos::Node::new(settings(), implementation).unwrap();
+    build(&node);
+    let id = node.resource_id(mxl_nmos::ResourceType::Sender, "video-out");
+    let (status, _, body) = call(
+        &node.router(),
+        "PATCH",
+        &format!("/x-nmos/connection/v1.2/single/senders/{id}/staged"),
+        Some(json!({"master_enable": false, "activation": {"mode": "activate_immediate"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !node
+            .active(Role::Sender, "video-out")
+            .unwrap()
+            .master_enable
+    );
+}

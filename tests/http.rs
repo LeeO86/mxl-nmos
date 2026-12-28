@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use mxl_nmos::{Node, NodeImplementation, ResourceType, Role};
+use mxl_nmos::{Node, NodeImplementation, ResourceType, Role, Settings};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -17,7 +17,14 @@ use uuid::Uuid;
 type Serving = tokio::task::JoinHandle<std::io::Result<()>>;
 
 async fn serve(implementation: NodeImplementation) -> (Node, SocketAddr, Serving) {
-    let node = Node::new(settings(), implementation.domains(domains)).unwrap();
+    serve_with(settings(), implementation).await
+}
+
+async fn serve_with(
+    settings: Settings,
+    implementation: NodeImplementation,
+) -> (Node, SocketAddr, Serving) {
+    let node = Node::new(settings, implementation.domains(domains)).unwrap();
     build(&node);
     let server = node.bind(([127, 0, 0, 1], 0).into()).await.unwrap();
     let addr = server.local_addr().unwrap();
@@ -179,4 +186,37 @@ async fn an_unfinished_request_does_not_hold_up_the_shutdown() {
         .expect("the server ended")
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_running_activation_finishes_during_the_shutdown() {
+    let (started, finished) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (seen, done) = (started.clone(), finished.clone());
+    let mut settings = settings();
+    settings.activation_timeout = Duration::from_secs(2);
+    let (node, addr, serving) = serve_with(
+        settings,
+        NodeImplementation::new(move |_| {
+            let (started, finished) = (started.clone(), finished.clone());
+            Box::pin(async move {
+                started.store(true, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(1600)).await;
+                finished.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }),
+    )
+    .await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(patch_request(&node, Uuid::new_v4()).as_bytes())
+        .await
+        .unwrap();
+    wait_for("the callback", 2, || seen.load(Ordering::SeqCst)).await;
+    node.shutdown(Duration::from_secs(1)).await;
+    serving.await.unwrap().unwrap();
+    assert!(done.load(Ordering::SeqCst));
 }

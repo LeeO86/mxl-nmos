@@ -191,6 +191,7 @@ async fn readiness_needs_the_query_api_listing() {
         !h.node.is_registered(),
         "the Query API does not list the node"
     );
+    assert!(h.node.was_registered(), "but the registry took it");
     h.node.shutdown(Duration::from_secs(1)).await;
 
     let registry = MockRegistry::start().await;

@@ -133,13 +133,13 @@ random node id when there is no seed), `service_name_prefix` (mDNS instance name
   to the next registry found by DNS-SD.
 - **Readiness vs liveness.** `is_registered()` is true when the last registration and
   heartbeat succeeded and, with a Query API configured, the Query API lists the node.
-  `was_registered()` is true from the first time on and stays true when the registry is
-  lost: it decides the status code of `/readyz`, `is_registered()` goes into its body and a
+  `was_registered()` is true once a registry has taken the node, without waiting for the
+  Query API, and stays true when the registry is lost: it decides the status code of `/readyz`, `is_registered()` goes into its body and a
   metric. Without a registry (`registration_required()` is false) both stay false. Nothing
   in the crate makes liveness depend on the registry.
 - **Shutdown.** `shutdown(timeout)` stops registering and DELETEs every resource, the Node
-  last, within the timeout (G8). `Server::run` ends at most one second later, also when a
-  client never finished its request.
+  last, within the timeout (G8). `Server::run` ends at most one second
+  (or `activation_timeout`, if longer) later, also when a client never finished its request.
 - **Persistence (G9).** `connections()` returns the active state of every Sender and
   Receiver (serde); `on_connections_changed` is called after each activation;
   `restore()` re-applies saved connections through the callback at start.

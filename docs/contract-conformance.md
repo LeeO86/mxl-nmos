@@ -1,7 +1,8 @@
 # Conformance with the media function contract
 
-`mxl-nmos` is a library, not a media function. This table covers section 5 of the
-contract (NMOS) and the few other requirements that touch the crate: what the crate
+`mxl-nmos` is a library, not a media function. The contract is a list of requirements for
+containerised MXL media functions, kept by the maintainer and not published yet. This
+table covers its section 5 (NMOS) and the few other requirements that touch the crate: what the crate
 does by itself, and what the function that uses it has to do. A function lists the
 result in its own table.
 
@@ -23,7 +24,7 @@ function has to use it; **gap** = not possible with the crate today.
 | NMOS-13 | met | `platform_names_are_applied`, `query_overrides` | |
 | NMOS-14 | met | Off by default. Without the cargo feature `dns-sd` there is no mDNS code at all; with it, `Discovery::start` ends at once when the setting is off. No Avahi or D-Bus | With the feature off, `NMOS_DNS_SD=true` finds no registry and the node never registers: refuse it, or build with the feature |
 | NMOS-15 | met | Retries for ever (1 to 10 s apart), registers again after a 404: `tests/registration.rs`, `ci/registry-it.sh` | Do not make media wait for the node |
-| NMOS-16 | met | `href`, `api.endpoints` and the Device control use `NMOS_HOST_ADDRESS`, else the first non-loopback IPv4 address: `tests/is04.rs` | Addresses outside the node (previews, SDP) are the function's |
+| NMOS-16 | met | `href`, `api.endpoints` and the Device control use `NMOS_HOST_ADDRESS`, else the first IPv4 address that is neither loopback nor link-local: `tests/is04.rs` | Addresses outside the node (previews, SDP) are the function's |
 | NMOS-17 | met | A name, `0.0.0.0` or loopback in `NMOS_HOST_ADDRESS` is an error; with a registry, `Node::new` fails when no other address exists. The Node's informative `hostname` field holds the system's host name, as with nmos-cpp; it is not an address | |
 | NMOS-18 | not applicable | | |
 | NMOS-19 | function | `auto` resolves to the Sender's current `mxl_flow_id`: `is04_and_is05_agree_after_a_format_change` | After a format change, the order in the README ("Format change of an output") |
@@ -33,8 +34,9 @@ function has to use it; **gap** = not possible with the crate today.
 | NMOS-23 | gap | A flow that does not exist yet is passed on and can be accepted. A domain that is not in the function's domain list is refused with 400 and the reason | |
 | NMOS-24 | function | `on_connections_changed`, `connections`, `restore` | Save and restore. A connection that the callback refuses at the restore is no longer in `connections()` |
 | NMOS-25 | met | The crate sends nothing to other nodes | |
-| NMOS-26 | function | On a refusal or a timeout the answer is 500 and `/active` stays: `a_rejected_activation_leaves_active_unchanged`. A client that goes away does not stop the activation: `tests/http.rs` | Refuse what is not done, also `master_enable: false` or a foreign flow id on a Sender. Apply nothing after `activation_timeout` |
+| NMOS-26 | function | On a refusal or a timeout the answer is 500 and `/active` stays: `a_rejected_activation_leaves_active_unchanged`. A client that goes away does not stop the activation: `tests/http.rs` | Refuse what is not done, also `master_enable: false` or a foreign flow id on a Sender. Apply nothing after `activation_timeout`. Do not panic in `on_connections_changed`: it is only logged, and the connection is not saved |
 | NMOS-27 | function | An activation ends after `activation_timeout` (2 s) | Do not wait for media in the callback; start the server early |
 | CFG-8 | function | Requests to the registry follow `HTTP_PROXY` and `NO_PROXY` | Document it |
 | HLT-2 | function | `was_registered()`, `is_registered()`: `tests/registration.rs` | Use the first for the status code, the second in the body and a metric |
+| HLT-4 | gap | The listener has no time-out for clients that send nothing and no limit on open connections. More of them than the process may open files stop every listener in the process until they close | Set a high limit of open files, keep the port on a protected network |
 | SHD-1, SHD-4 | function | `shutdown(timeout)` deletes every resource, the Node last, within the timeout; an unreachable registry does not delay it longer | Call it after media has stopped, with less than `SHUTDOWN_TIMEOUT_S` |

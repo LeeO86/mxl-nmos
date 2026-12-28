@@ -4,18 +4,22 @@
 
 Checked against the media function contract, see `docs/contract-conformance.md`.
 
-- New `Node::was_registered()`: true once the node was registered, also when the registry
-  is lost later. Use it for the status code of `/readyz`; `is_registered()` is unchanged
+- New `Node::was_registered()`: true once the registry took the node, also when the registry
+  is lost later or the Query API does not answer. Use it for the status code of `/readyz`; `is_registered()` is unchanged
   and still the current state.
 - `Node::set_active` raises the IS-04 `version` when only the MXL domain or flow id
   changed. Before, a controller that follows the registry did not notice that a Sender
   writes another flow.
 - A client that closes the connection during a PATCH no longer stops the activation half
   way. The application could already use the new flow while `/active` showed the old one.
-- A panic in the application's callback answers 500 instead of closing the connection.
+- A panic in the application's callback counts as a refusal (500). Before, it closed the
+  connection, stopped the rest of a bulk request, and after a scheduled activation the port
+  answered 423 until the schedule was cancelled. A panic in `on_connections_changed` is
+  logged and does not fail the activation.
 - A relative activation with a very large `requested_time` ran at once (overflow); it now
   stays pending.
-- `Server::run` ends one second after `shutdown` at the latest. A client with an unfinished
+- `Server::run` ends one second (or `activation_timeout`, if longer) after `shutdown` at the
+  latest. A client with an unfinished
   request held it open for ever.
 
 ## 0.1.1 - 2026-10-11

@@ -20,6 +20,7 @@ use crate::node::{api_error, Node};
 use crate::Error;
 
 /// A client that never finishes its request must not hold up the end of the process.
+/// At least this long; a running activation gets its whole `activation_timeout`.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 const ALLOWED_METHODS: &str = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
@@ -62,10 +63,12 @@ impl Server {
         self.listener.local_addr()
     }
 
-    /// Serve until the node shuts down. Open requests then get one second to finish.
+    /// Serve until the node shuts down. Open requests then get one second to
+    /// finish, or [`crate::Settings::activation_timeout`] when that is longer.
     pub async fn run(self) -> std::io::Result<()> {
         let mut shutdown = self.node.inner.shutdown_signal.subscribe();
         let mut deadline = shutdown.clone();
+        let grace = SHUTDOWN_GRACE.max(self.node.settings().activation_timeout);
         let serve = axum::serve(self.listener, self.node.router())
             .with_graceful_shutdown(async move {
                 let _ = shutdown.wait_for(|stopped| *stopped).await;
@@ -75,7 +78,7 @@ impl Server {
             result = serve => result,
             () = async {
                 let _ = deadline.wait_for(|stopped| *stopped).await;
-                tokio::time::sleep(SHUTDOWN_GRACE).await;
+                tokio::time::sleep(grace).await;
             } => Ok(()),
         }
     }

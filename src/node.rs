@@ -2,10 +2,12 @@
 //! activations, and persistence.
 
 use std::net::Ipv4Addr;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use futures::FutureExt;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -305,7 +307,11 @@ impl Node {
 
     fn connections_changed(&self) {
         if let Some(callback) = &self.inner.implementation.on_connections_changed {
-            callback(self.connections());
+            // The activation is done: a panic here must not turn it into an error.
+            let all = self.connections();
+            if std::panic::catch_unwind(AssertUnwindSafe(|| callback(all))).is_err() {
+                tracing::error!("on_connections_changed panicked; the connections are not saved");
+            }
         }
     }
 
@@ -323,9 +329,12 @@ impl Node {
     async fn call_handler(&self, activation: Activation) -> Result<(), String> {
         let handler = self.inner.implementation.on_activation.clone();
         let timeout = self.inner.settings.activation_timeout;
-        match tokio::time::timeout(timeout, handler(activation)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(rejected)) => Err(rejected.0),
+        // A panic counts as a refusal, or a scheduled activation stays pending for ever.
+        let call = AssertUnwindSafe(async move { handler(activation).await }).catch_unwind();
+        match tokio::time::timeout(timeout, call).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(rejected))) => Err(rejected.0),
+            Ok(Err(_)) => Err("the application's callback panicked".to_string()),
             Err(_) => Err(format!(
                 "the activation did not complete within {} ms",
                 timeout.as_millis()
@@ -842,8 +851,9 @@ impl Node {
         self.inner.registered.load(Ordering::SeqCst)
     }
 
-    /// True once [`Node::is_registered`] has been true since the node was created. It
-    /// stays true when the registry is lost later. Without a registry
+    /// True once a registry has taken the node and its resources since the node was
+    /// created. It does not wait for the Query API and stays true when the registry is
+    /// lost later. Without a registry
     /// ([`Node::registration_required`] is false) it stays false.
     pub fn was_registered(&self) -> bool {
         self.inner.registered_once.load(Ordering::SeqCst)
