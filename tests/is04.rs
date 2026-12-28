@@ -56,10 +56,7 @@ async fn node_api_lists_and_resources() {
     assert_eq!(node["label"], "Test");
     assert_eq!(node["href"], "http://192.0.2.10:3312/");
     assert_eq!(node["api"]["endpoints"][0]["host"], "192.0.2.10");
-    assert_eq!(
-        node["tags"]["urn:x-example:production"],
-        json!(["sport-sa"])
-    );
+    assert_eq!(node["tags"]["urn:x-example:production"], json!(["show-a"]));
 
     let device = &h.get("/x-nmos/node/v1.3/devices").await[0];
     assert_eq!(
@@ -68,7 +65,7 @@ async fn node_api_lists_and_resources() {
     );
     assert_eq!(
         device["tags"]["urn:x-example:production"],
-        json!(["sport-sa"])
+        json!(["show-a"])
     );
     assert_eq!(device["senders"], json!([h.sender_id().to_string()]));
     assert_eq!(device["receivers"], json!([h.receiver_id().to_string()]));

@@ -92,6 +92,7 @@ pub(crate) async fn run(node: Node) {
                     match register_all(&node, &client, &base).await {
                         Ok(()) => {
                             info!("NMOS node {} registered with {base}", node.node_id());
+                            node.inner.registered_once.store(true, Ordering::SeqCst);
                             backoff = Duration::from_secs(1);
                             next_heartbeat = Instant::now();
                             query_ok = false;

@@ -90,6 +90,7 @@ async fn re_registers_everything_after_a_404_heartbeat() {
     registry.clear();
     registry.heartbeat_status.store(404, Ordering::SeqCst);
     wait_for("not registered", 5, || !h.node.is_registered()).await;
+    assert!(h.node.was_registered(), "a lost registry changes nothing");
     registry.heartbeat_status.store(200, Ordering::SeqCst);
     wait_for("registered again", 5, || h.node.is_registered()).await;
     let types = registry.posted_types();
@@ -155,6 +156,7 @@ async fn backs_off_while_the_registry_fails() {
     })
     .await;
     assert!(!h.node.is_registered());
+    assert!(!h.node.was_registered());
     let times: Vec<Instant> = registry
         .requests()
         .into_iter()
@@ -189,6 +191,7 @@ async fn readiness_needs_the_query_api_listing() {
         !h.node.is_registered(),
         "the Query API does not list the node"
     );
+    assert!(h.node.was_registered(), "but the registry took it");
     h.node.shutdown(Duration::from_secs(1)).await;
 
     let registry = MockRegistry::start().await;

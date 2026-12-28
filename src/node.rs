@@ -2,10 +2,12 @@
 //! activations, and persistence.
 
 use std::net::Ipv4Addr;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use futures::FutureExt;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -44,6 +46,7 @@ pub(crate) struct Inner {
     pub activation_lock: tokio::sync::Mutex<()>,
     pub registration: Mutex<RegistrationState>,
     pub registered: AtomicBool,
+    pub registered_once: AtomicBool,
     pub shutdown: AtomicBool,
     pub started: AtomicBool,
     pub changed: Notify,
@@ -97,6 +100,7 @@ impl Node {
                 activation_lock: tokio::sync::Mutex::new(()),
                 registration: Mutex::new(RegistrationState::default()),
                 registered: AtomicBool::new(false),
+                registered_once: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
                 started: AtomicBool::new(false),
                 changed: Notify::new(),
@@ -196,11 +200,18 @@ impl Node {
 
     /// Set the active state of a Sender or Receiver from the application, for
     /// example when its own configuration connects or stops it (no callback).
-    /// Updates the IS-04 `subscription` and `version`.
+    /// Updates the IS-04 `subscription` and, when something changed, `version`.
+    ///
+    /// After a format change of an output, call [`Node::insert_sender`] with the new
+    /// `mxl_flow_id`, then [`Node::set_staged`] and this. Without `set_staged`, the
+    /// next PATCH that leaves out `transport_params` activates the old flow again.
     pub fn set_active(&self, role: Role, key: &str, active: ActiveConnection) -> Result<(), Error> {
         self.mutate(|m| {
             let conn = m.conn_mut(role, key).ok_or_else(|| unknown(role, key))?;
-            conn.active = active;
+            if conn.active != active {
+                conn.active = active;
+                m.touch(resource_type(role), key);
+            }
             Ok(())
         })
     }
@@ -296,7 +307,11 @@ impl Node {
 
     fn connections_changed(&self) {
         if let Some(callback) = &self.inner.implementation.on_connections_changed {
-            callback(self.connections());
+            // The activation is done: a panic here must not turn it into an error.
+            let all = self.connections();
+            if std::panic::catch_unwind(AssertUnwindSafe(|| callback(all))).is_err() {
+                tracing::error!("on_connections_changed panicked; the connections are not saved");
+            }
         }
     }
 
@@ -314,9 +329,12 @@ impl Node {
     async fn call_handler(&self, activation: Activation) -> Result<(), String> {
         let handler = self.inner.implementation.on_activation.clone();
         let timeout = self.inner.settings.activation_timeout;
-        match tokio::time::timeout(timeout, handler(activation)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(rejected)) => Err(rejected.0),
+        // A panic counts as a refusal, or a scheduled activation stays pending for ever.
+        let call = AssertUnwindSafe(async move { handler(activation).await }).catch_unwind();
+        match tokio::time::timeout(timeout, call).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(rejected))) => Err(rejected.0),
+            Ok(Err(_)) => Err("the application's callback panicked".to_string()),
             Err(_) => Err(format!(
                 "the activation did not complete within {} ms",
                 timeout.as_millis()
@@ -826,9 +844,19 @@ impl Node {
 
     /// True while the node is registered: the last registration and heartbeat
     /// succeeded and, when a Query API is configured, the Query API lists the
-    /// node. Use it for `/readyz` only; liveness must never depend on it.
+    /// node. This is the current state, for the body of `/readyz` and a metric. The
+    /// status code of `/readyz` uses [`Node::was_registered`]; liveness must never
+    /// depend on either.
     pub fn is_registered(&self) -> bool {
         self.inner.registered.load(Ordering::SeqCst)
+    }
+
+    /// True once a registry has taken the node and its resources since the node was
+    /// created. It does not wait for the Query API and stays true when the registry is
+    /// lost later. Without a registry
+    /// ([`Node::registration_required`] is false) it stays false.
+    pub fn was_registered(&self) -> bool {
+        self.inner.registered_once.load(Ordering::SeqCst)
     }
 
     /// Whether the node registers with a registry (static or DNS-SD).

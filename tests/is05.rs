@@ -523,3 +523,202 @@ async fn connection_api_resources() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "Bad Request");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_far_away_relative_activation_does_not_run_at_once() {
+    let h = harness_with(settings(), TestClock::new(BASE));
+    let (status, body) = h
+        .patch(
+            "receivers",
+            h.receiver_id(),
+            json!({"master_enable": true,
+                   "activation": {"mode": "activate_scheduled_relative",
+                                  "requested_time": format!("{}:0", u64::MAX)}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(h.activations().is_empty(), "{body}");
+}
+
+/// The order an application uses when an output gets another format: a new Flow, the
+/// Sender on it, the old Flow removed, then the connection state.
+#[tokio::test]
+async fn is04_and_is05_agree_after_a_format_change() {
+    let h = harness();
+    let id = h.sender_id();
+    let new_flow = uuid::Uuid::new_v4();
+    let flow = mxl_nmos::Flow::video(
+        "video-out-720p50",
+        "video-out",
+        "dev",
+        mxl_nmos::media_types::VIDEO_V210,
+        mxl_nmos::Rational::new(50, 1),
+        1280,
+        720,
+        mxl_nmos::Component::ycbcr_422(1280, 720, 10),
+    );
+    h.node.insert_flow(flow).unwrap();
+    let mut sender = mxl_nmos::Sender::mxl("video-out", "video-out-720p50", "dev");
+    sender.mxl_domain_id = Some(DOMAIN);
+    sender.mxl_flow_id = Some(new_flow);
+    h.node.insert_sender(sender).unwrap();
+    h.node
+        .erase(mxl_nmos::ResourceType::Flow, "video-out")
+        .unwrap();
+    let before = h.version_of("senders", id).await;
+    let connection = |flow| ActiveConnection {
+        master_enable: true,
+        peer_id: None,
+        mxl_domain_id: Some(DOMAIN),
+        mxl_flow_id: Some(flow),
+    };
+    h.node
+        .set_active(Role::Sender, "video-out", connection(new_flow))
+        .unwrap();
+    let after = h.version_of("senders", id).await;
+    assert!(
+        after > before,
+        "IS-04 version changes with the active parameters"
+    );
+    h.node
+        .set_active(Role::Sender, "video-out", connection(new_flow))
+        .unwrap();
+    assert_eq!(
+        h.version_of("senders", id).await,
+        after,
+        "the same state again changes nothing"
+    );
+
+    let is04 = h.get(&format!("/x-nmos/node/v1.3/senders/{id}")).await;
+    let flow_id = is04["flow_id"].as_str().unwrap();
+    let flow = h.get(&format!("/x-nmos/node/v1.3/flows/{flow_id}")).await;
+    assert_eq!(flow["frame_width"], 1280);
+    assert_eq!(is04["subscription"]["active"], true);
+
+    // `auto` resolves to the flow that is written now.
+    let (status, body) = h
+        .patch(
+            "senders",
+            id,
+            json!({"activation": {"mode": "activate_immediate"},
+                   "transport_params": [{"mxl_domain_id": "auto", "mxl_flow_id": "auto"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let active = h
+        .get(&format!(
+            "/x-nmos/connection/v1.2/single/senders/{id}/active"
+        ))
+        .await;
+    assert_eq!(leg(&active)["mxl_flow_id"], new_flow.to_string());
+    assert_eq!(leg(&active)["mxl_domain_id"], DOMAIN.to_string());
+}
+
+#[tokio::test]
+async fn a_receiver_without_sender_id_is_active_on_is04_too() {
+    let h = harness();
+    let id = h.receiver_id();
+    let flow = uuid::Uuid::new_v4();
+    let (status, body) = h
+        .patch(
+            "receivers",
+            id,
+            json!({"master_enable": true, "activation": {"mode": "activate_immediate"},
+                   "transport_params": [{"mxl_domain_id": DOMAIN.to_string(), "mxl_flow_id": flow.to_string()}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        h.get(&format!("/x-nmos/node/v1.3/receivers/{id}")).await["subscription"],
+        json!({"sender_id": null, "active": true})
+    );
+    // Off and on again with the same parameters: the callback runs each time.
+    for enable in [false, true, true] {
+        let (status, _) = h
+            .patch(
+                "receivers",
+                id,
+                json!({"master_enable": enable, "activation": {"mode": "activate_immediate"}}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let calls = h.activations();
+    assert_eq!(calls.len(), 4);
+    assert!(calls.iter().all(|c| c.mxl_flow_id == Some(flow)));
+}
+
+/// A node whose callback always panics.
+fn panicking() -> mxl_nmos::Node {
+    let implementation =
+        mxl_nmos::NodeImplementation::new(|_| Box::pin(async { panic!("bug in the application") }))
+            .domains(domains)
+            .clock(TestClock::new(BASE));
+    let node = mxl_nmos::Node::new(settings(), implementation).unwrap();
+    build(&node);
+    node
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panic_in_a_scheduled_activation_does_not_lock_the_port() {
+    let node = panicking();
+    let id = node.resource_id(mxl_nmos::ResourceType::Sender, "video-out");
+    let uri = format!("/x-nmos/connection/v1.2/single/senders/{id}/staged");
+    let body = json!({"master_enable": false,
+        "activation": {"mode": "activate_scheduled_relative", "requested_time": "1:0"}});
+    let (status, _, _) = call(&node.router(), "PATCH", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let body = json!({"master_enable": true});
+    let (status, _, body) = call(&node.router(), "PATCH", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        node.active(Role::Sender, "video-out")
+            .unwrap()
+            .master_enable
+    );
+}
+
+#[tokio::test]
+async fn a_panic_in_a_bulk_request_fails_only_its_entry() {
+    let node = panicking();
+    let id = node.resource_id(mxl_nmos::ResourceType::Sender, "video-out");
+    let (status, _, body) = call(
+        &node.router(),
+        "POST",
+        "/x-nmos/connection/v1.2/bulk/senders",
+        Some(json!([
+            {"id": id.to_string(), "params": {"activation": {"mode": "activate_immediate"}}},
+            {"id": id.to_string(), "params": {"master_enable": true}}
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["code"], 500, "{body}");
+    assert_eq!(body[1]["code"], 200, "{body}");
+}
+
+#[tokio::test]
+async fn a_panic_while_saving_does_not_fail_the_activation() {
+    let implementation = mxl_nmos::NodeImplementation::new(|_| Box::pin(async { Ok(()) }))
+        .domains(domains)
+        .on_connections_changed(|_| panic!("disk full"));
+    let node = mxl_nmos::Node::new(settings(), implementation).unwrap();
+    build(&node);
+    let id = node.resource_id(mxl_nmos::ResourceType::Sender, "video-out");
+    let (status, _, body) = call(
+        &node.router(),
+        "PATCH",
+        &format!("/x-nmos/connection/v1.2/single/senders/{id}/staged"),
+        Some(json!({"master_enable": false, "activation": {"mode": "activate_immediate"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !node
+            .active(Role::Sender, "video-out")
+            .unwrap()
+            .master_enable
+    );
+}

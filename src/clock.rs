@@ -34,10 +34,10 @@ impl TaiTime {
         u128::from(self.secs) * NANOS_PER_SEC + u128::from(self.nanos)
     }
 
-    /// The timestamp `nanos` nanoseconds after the epoch.
+    /// The timestamp `nanos` nanoseconds after the epoch, at most `u64::MAX` seconds.
     pub fn from_nanos(nanos: u128) -> Self {
         Self {
-            secs: (nanos / NANOS_PER_SEC) as u64,
+            secs: u64::try_from(nanos / NANOS_PER_SEC).unwrap_or(u64::MAX),
             nanos: (nanos % NANOS_PER_SEC) as u32,
         }
     }
