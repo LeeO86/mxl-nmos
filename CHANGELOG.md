@@ -1,26 +1,28 @@
 # Changelog
 
-## [Unreleased]
+## 0.1.2 - 2026-12-28
 
-Checked against the media function contract, see `docs/contract-conformance.md`.
+Bug fixes for activations and shutdown, and a new call for `/readyz`. No settings change.
 
-- New `Node::was_registered()`: true once the registry took the node, also when the registry
-  is lost later or the Query API does not answer. Use it for the status code of `/readyz`; `is_registered()` is unchanged
-  and still the current state.
-- `Node::set_active` raises the IS-04 `version` when only the MXL domain or flow id
-  changed. Before, a controller that follows the registry did not notice that a Sender
-  writes another flow.
-- A client that closes the connection during a PATCH no longer stops the activation half
-  way. The application could already use the new flow while `/active` showed the old one.
-- A panic in the application's callback counts as a refusal (500). Before, it closed the
+- New `Node::was_registered()`: true once a registry has taken the node. It stays true when
+  the registry is lost later and does not wait for the Query API. Use it for the status code
+  of `/readyz`, so that `/readyz` stays 200 when the registry is lost later, and show
+  `is_registered()` (unchanged, the current state) in the body and in a metric.
+- A panic in the activation callback counts as a refusal (500). Before, it closed the
   connection, stopped the rest of a bulk request, and after a scheduled activation the port
   answered 423 until the schedule was cancelled. A panic in `on_connections_changed` is
   logged and does not fail the activation.
-- A relative activation with a very large `requested_time` ran at once (overflow); it now
-  stays pending.
-- `Server::run` ends one second (or `activation_timeout`, if longer) after `shutdown` at the
-  latest. A client with an unfinished
-  request held it open for ever.
+- `Server::run` ends at most one second (or `activation_timeout`, if longer) after
+  `shutdown`. Before, a client with an unfinished request held it open for ever.
+- `Node::set_active` raises the IS-04 `version` also when only the MXL domain or flow id
+  changed. Before, a controller that follows the registry did not notice the new flow.
+- A client that closes the connection during a PATCH no longer stops the activation half
+  way. The application could already use the new flow while `/active` showed the old one.
+- A relative activation with a very large `requested_time` stays pending. Before, it ran at
+  once (overflow).
+- New `docs/contract-conformance.md`: what the crate does for a media function, and what the
+  function has to do itself. The README describes `HTTP_PROXY` / `NO_PROXY` and the format
+  change of an output.
 
 ## 0.1.1 - 2026-10-11
 
