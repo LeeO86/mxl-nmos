@@ -90,7 +90,13 @@ impl Node {
             }
             None => Ipv4Addr::LOCALHOST,
         };
-        let mut model = Model::new(node_id, host, hostname_string(), interfaces_json());
+        let mut model = Model::new(
+            node_id,
+            host,
+            hostname_string(),
+            interfaces_json(),
+            implementation.fixed_sender_ids,
+        );
         model.refresh(&settings, implementation.clock.now());
         Ok(Self {
             inner: Arc::new(Inner {
@@ -171,7 +177,7 @@ impl Node {
     }
 
     /// Insert a Sender, or replace the one with the same key (its connection
-    /// state is kept).
+    /// state is kept; with [`NodeImplementation::fixed_sender_ids`] its ids follow).
     pub fn insert_sender(&self, sender: Sender) -> Result<(), Error> {
         self.mutate(|m| m.insert_sender(sender))
     }
@@ -205,6 +211,7 @@ impl Node {
     /// After a format change of an output, call [`Node::insert_sender`] with the new
     /// `mxl_flow_id`, then [`Node::set_staged`] and this. Without `set_staged`, the
     /// next PATCH that leaves out `transport_params` activates the old flow again.
+    /// With [`NodeImplementation::fixed_sender_ids`], `insert_sender` alone is enough.
     pub fn set_active(&self, role: Role, key: &str, active: ActiveConnection) -> Result<(), Error> {
         self.mutate(|m| {
             let conn = m.conn_mut(role, key).ok_or_else(|| unknown(role, key))?;
@@ -256,17 +263,21 @@ impl Node {
     /// Re-apply saved connections at start-up: the activation callback is called
     /// for each one (cause [`Cause::Restore`]) and, on accept, it becomes the
     /// active and staged state. Entries for unknown keys are skipped. Returns the
-    /// keys whose restore the application rejected.
+    /// keys whose restore the application rejected. With
+    /// [`NodeImplementation::fixed_sender_ids`], a saved Sender gets its ids of today.
     pub async fn restore(&self, saved: Vec<SavedConnection>) -> Vec<(Role, String, String)> {
         let _guard = self.inner.activation_lock.lock().await;
         let domains = self.domains();
         let mut failed = Vec::new();
-        for entry in saved {
+        for mut entry in saved {
             let typ = resource_type(entry.role);
             let exists = self.model().conn(entry.role, &entry.key).is_some();
             if !exists {
                 continue;
             }
+            entry.active = self
+                .model()
+                .with_fixed_ids(entry.role, &entry.key, entry.active);
             let activation = Activation {
                 role: entry.role,
                 key: entry.key.clone(),
@@ -282,6 +293,7 @@ impl Node {
                 Ok(()) => {
                     let now = self.now();
                     let mut model = self.model();
+                    entry.active = model.with_fixed_ids(entry.role, &entry.key, entry.active);
                     if let Some(conn) = model.conn_mut(entry.role, &entry.key) {
                         conn.staged = StagedConnection {
                             master_enable: entry.active.master_enable,
@@ -352,7 +364,11 @@ impl Node {
         let conn = model
             .conn(role, key)
             .ok_or_else(|| "not found".to_string())?;
-        let staged = conn.staged.clone();
+        let mut staged = conn.staged.clone();
+        // A fixed id is the only one, also for `null` and `auto`.
+        let (fixed_domain, fixed_flow) = model.fixed_ids(role, key);
+        staged.mxl_domain_id = fixed_domain.map_or(staged.mxl_domain_id, Param::Id);
+        staged.mxl_flow_id = fixed_flow.map_or(staged.mxl_flow_id, Param::Id);
         if let Some(resolver) = &self.inner.implementation.on_resolve_auto {
             if staged.mxl_domain_id == Param::Auto || staged.mxl_flow_id == Param::Auto {
                 return resolver(&AutoRequest {
@@ -435,7 +451,7 @@ impl Node {
             }
             let mut staged = conn.staged.clone();
             patch
-                .apply(role, &mut staged, &domains)
+                .apply(role, &mut staged, &domains, model.fixed_ids(role, &key))
                 .map_err(|e| api_error(400, &e))?;
             let conn = model.conn_mut(role, &key).expect("checked above");
             conn.staged = staged;
@@ -490,15 +506,21 @@ impl Node {
         };
         let reply = {
             let mut model = self.model();
+            // The application may have changed a fixed id meanwhile.
+            let active = model.with_fixed_ids(
+                role,
+                &key,
+                ActiveConnection {
+                    master_enable,
+                    peer_id: peer,
+                    mxl_domain_id: resolved.0,
+                    mxl_flow_id: resolved.1,
+                },
+            );
             let conn = model
                 .conn_mut(role, &key)
                 .ok_or_else(|| api_error(404, "sender or receiver not found"))?;
-            conn.active = ActiveConnection {
-                master_enable,
-                peer_id: peer,
-                mxl_domain_id: resolved.0,
-                mxl_flow_id: resolved.1,
-            };
+            conn.active = active;
             conn.active_activation = record;
             model.touch(resource_type(role), &key);
             self.changed(&mut model);
@@ -619,6 +641,8 @@ impl Node {
             Err(err) => Err(err),
         };
         let mut model = self.model();
+        let result =
+            result.map(|(active, record)| (model.with_fixed_ids(role, &key, active), record));
         let Some(conn) = model.conn_mut(role, &key) else {
             return;
         };
@@ -825,8 +849,9 @@ impl Node {
                     )),
                     "active" => Ok((200, model.active_json(role, conn))),
                     "constraints" => {
+                        let fixed = model.fixed_ids(role, &key);
                         drop(model);
-                        Ok((200, constraints_json(&self.domains())))
+                        Ok((200, constraints_json(&self.domains(), fixed)))
                     }
                     "transporttype" => Ok((200, json!("urn:x-nmos:transport:mxl"))),
                     "transportfile" if role == Role::Sender => Err(api_error(

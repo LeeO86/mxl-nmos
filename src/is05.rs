@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::activation::{MxlDomain, Param, Role, StagedConnection};
 use crate::clock::TaiTime;
+use crate::model::FixedIds;
 
 /// The `activation` of a PATCH.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,15 +29,29 @@ pub(crate) struct StagePatch {
 }
 
 impl StagePatch {
-    /// Apply the patch to `staged`, checking ids against the visible domains.
+    /// Apply the patch to `staged`, checking ids against the Sender's `fixed` ids
+    /// (domain, flow), else against the visible domains.
     pub(crate) fn apply(
         &self,
         role: Role,
         staged: &mut StagedConnection,
         domains: &[MxlDomain],
+        fixed: FixedIds,
     ) -> Result<(), String> {
+        for (name, param, own) in [
+            ("mxl_domain_id", self.mxl_domain_id, fixed.0),
+            ("mxl_flow_id", self.mxl_flow_id, fixed.1),
+        ] {
+            if let (Some(Param::Id(id)), Some(own)) = (param, own) {
+                if id != own {
+                    return Err(format!(
+                        "{name} {id} is not in /constraints: this sender has {own}"
+                    ));
+                }
+            }
+        }
         if let Some(domain) = self.mxl_domain_id {
-            if let Param::Id(id) = domain {
+            if let (Param::Id(id), None) = (domain, fixed.0) {
                 if domains.is_empty() {
                     return Err("no MXL domains with domain_def.json are visible".to_string());
                 }
@@ -339,15 +354,27 @@ mod tests {
             ..StagePatch::default()
         };
         assert!(patch
-            .apply(Role::Sender, &mut staged, std::slice::from_ref(&domain))
+            .apply(
+                Role::Sender,
+                &mut staged,
+                std::slice::from_ref(&domain),
+                (None, None)
+            )
             .is_err());
-        assert!(patch.apply(Role::Sender, &mut staged, &[]).is_err());
+        assert!(patch
+            .apply(Role::Sender, &mut staged, &[], (None, None))
+            .is_err());
         let ok = StagePatch {
             mxl_domain_id: Some(Param::Id(domain.id)),
             ..StagePatch::default()
         };
-        ok.apply(Role::Sender, &mut staged, std::slice::from_ref(&domain))
-            .unwrap();
+        ok.apply(
+            Role::Sender,
+            &mut staged,
+            std::slice::from_ref(&domain),
+            (None, None),
+        )
+        .unwrap();
         assert_eq!(staged.mxl_domain_id, Param::Id(domain.id));
     }
 }

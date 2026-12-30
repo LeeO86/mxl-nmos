@@ -56,7 +56,8 @@ trap cleanup EXIT
 start_node() { # <suite>
     local env=(NMOS_SEED=amwa-ci NMOS_HOST_ADDRESS="$HOST_IP" NMOS_PORT="$NODE_PORT" RUST_LOG=info)
     if [[ "$MODE" == off ]]; then
-        env+=(NMOS_REGISTRY_ADDRESS="$HOST_IP" NMOS_REGISTRY_PORT="$REG_PORT")
+        # One mode with fixed sender ids, the other without: the suites see both.
+        env+=(NMOS_REGISTRY_ADDRESS="$HOST_IP" NMOS_REGISTRY_PORT="$REG_PORT" EXAMPLE_FIXED_SENDER_IDS=1)
     else
         env+=(NMOS_DNS_SD=true)
     fi

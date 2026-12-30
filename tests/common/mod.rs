@@ -176,6 +176,15 @@ pub fn harness() -> Harness {
 }
 
 pub fn harness_with(settings: Settings, clock: Arc<dyn Clock>) -> Harness {
+    harness_configured(settings, clock, |implementation| implementation)
+}
+
+/// A harness with more settings of the [`NodeImplementation`].
+pub fn harness_configured(
+    settings: Settings,
+    clock: Arc<dyn Clock>,
+    configure: impl FnOnce(NodeImplementation) -> NodeImplementation,
+) -> Harness {
     let activations = Arc::new(Mutex::new(Vec::new()));
     let behaviour = Arc::new(Mutex::new(Behaviour::Accept));
     let saved = Arc::new(Mutex::new(Vec::new()));
@@ -198,7 +207,7 @@ pub fn harness_with(settings: Settings, clock: Arc<dyn Clock>) -> Harness {
     .domains(domains)
     .on_connections_changed(move |all| store.lock().unwrap().push(all))
     .clock(clock);
-    let node = Node::new(settings, implementation).unwrap();
+    let node = Node::new(settings, configure(implementation)).unwrap();
     build(&node);
     Harness {
         router: node.router(),

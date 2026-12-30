@@ -62,6 +62,9 @@ any other application model.
   IS-04 `subscription` only on accept. No assumption about restarting anything.
 - **Sender auto values:** support `auto` for sender `mxl_domain_id`/`mxl_flow_id` as
   Strom does today; receivers reject `auto` for `mxl_flow_id`.
+- **Fixed sender ids (optional):** an application whose senders write one given flow and
+  domain can say so; `constraints` then lists only these ids and staging refuses others
+  with 400 (BCP-007-03).
 - **BCP-004-01** receiver capabilities (constraint sets) and **BCP-002-01** group hints.
 - **Identity:** UUIDv5 from `NMOS_SEED` plus a stable resource key supplied by the
   application; `NMOS_LABEL`, `NMOS_TAGS` on Node and Devices.

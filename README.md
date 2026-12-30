@@ -93,7 +93,8 @@ random node id when there is no seed), `service_name_prefix` (mDNS instance name
 ## Behaviour
 
 - **Node API v1.3 and Connection API v1.2** under `/x-nmos`: `staged`, `active`,
-  `constraints` (the visible domain ids; never `auto`), `transporttype`, `transportfile`
+  `constraints` (the visible domain ids, or a Sender's fixed ids; never `auto`),
+  `transporttype`, `transportfile`
   404 for MXL senders, empty `interface_bindings`, `/bulk/senders` and
   `/bulk/receivers`, immediate and scheduled (absolute and relative) activations, the
   NMOS error format, CORS headers on every response including errors and `OPTIONS`.
@@ -110,6 +111,13 @@ random node id when there is no seed), `service_name_prefix` (mDNS instance name
   new `flow_key` and `mxl_flow_id`, erase the old Flow, then call `set_staged` and
   `set_active`: `insert_sender` keeps the connection state, so without the last two IS-05
   still names the old MXL flow.
+- **Fixed Sender ids.** When a controller cannot choose what a Sender writes, call
+  `NodeImplementation::fixed_sender_ids()`. The Sender's `mxl_flow_id` and `mxl_domain_id`
+  are then the only values in `constraints`, and others are refused with 400 before they
+  are staged or scheduled (single and bulk). `null` and `auto` mean the own ids. After a
+  format change `insert_sender` is enough: `staged` and `active` follow, and `restore()`
+  uses the new ids too. An id that is `None` in the `Sender` is not fixed. Without this
+  call a foreign id is staged, and the callback has to refuse it.
 - **`master_enable: false`** is a normal activation, not a reject.
 - **`auto`.** A Sender's `auto` resolves to its configured `mxl_domain_id` /
   `mxl_flow_id` (a Sender without a configured flow id gets a random one, once), else
