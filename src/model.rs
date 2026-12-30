@@ -64,6 +64,10 @@ pub(crate) struct ConnectionState {
     pub generated_flow: Option<Uuid>,
 }
 
+/// The domain and flow id a controller cannot change
+/// ([`crate::NodeImplementation::fixed_sender_ids`]).
+pub(crate) type FixedIds = (Option<Uuid>, Option<Uuid>);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pending {
     pub seq: u64,
@@ -106,6 +110,7 @@ pub(crate) struct Model {
     pub host: Ipv4Addr,
     pub hostname: Option<String>,
     pub interfaces: Value,
+    pub fixed_sender_ids: bool,
     pub devices: BTreeMap<String, Device>,
     pub sources: BTreeMap<String, Source>,
     pub flows: BTreeMap<String, Flow>,
@@ -126,12 +131,14 @@ impl Model {
         host: Ipv4Addr,
         hostname: Option<String>,
         interfaces: Value,
+        fixed_sender_ids: bool,
     ) -> Self {
         Self {
             node_id,
             host,
             hostname,
             interfaces,
+            fixed_sender_ids,
             devices: BTreeMap::new(),
             sources: BTreeMap::new(),
             flows: BTreeMap::new(),
@@ -189,7 +196,11 @@ impl Model {
             self.require(ResourceType::Flow, flow)?;
         }
         match self.senders.get_mut(&sender.key) {
-            Some(entry) => entry.spec = sender,
+            Some(entry) => {
+                let key = sender.key.clone();
+                entry.spec = sender;
+                self.follow_fixed_ids(&key);
+            }
             None => {
                 self.senders.insert(
                     sender.key.clone(),
@@ -317,6 +328,54 @@ impl Model {
             }
         }
         Ok(())
+    }
+
+    /// The fixed ids of a Sender; `None` for what a controller may choose.
+    pub(crate) fn fixed_ids(&self, role: Role, key: &str) -> FixedIds {
+        match self.senders.get(key) {
+            Some(entry) if role == Role::Sender && self.fixed_sender_ids => {
+                (entry.spec.mxl_domain_id, entry.spec.mxl_flow_id)
+            }
+            _ => (None, None),
+        }
+    }
+
+    /// `active` with the fixed ids of the Sender as they are now.
+    pub(crate) fn with_fixed_ids(
+        &self,
+        role: Role,
+        key: &str,
+        active: ActiveConnection,
+    ) -> ActiveConnection {
+        let (domain, flow) = self.fixed_ids(role, key);
+        ActiveConnection {
+            mxl_domain_id: domain.or(active.mxl_domain_id),
+            mxl_flow_id: flow.or(active.mxl_flow_id),
+            ..active
+        }
+    }
+
+    /// Replace the ids a Sender had before by its fixed ones; `null` and `auto` stay.
+    fn follow_fixed_ids(&mut self, key: &str) {
+        let (domain, flow) = self.fixed_ids(Role::Sender, key);
+        let Some(entry) = self.senders.get_mut(key) else {
+            return;
+        };
+        let ConnectionState { staged, active, .. } = &mut entry.conn;
+        for (param, own) in [
+            (&mut staged.mxl_domain_id, domain),
+            (&mut staged.mxl_flow_id, flow),
+        ] {
+            if let (Param::Id(_), Some(own)) = (*param, own) {
+                *param = Param::Id(own);
+            }
+        }
+        let before = active.clone();
+        active.mxl_domain_id = active.mxl_domain_id.map(|id| domain.unwrap_or(id));
+        active.mxl_flow_id = active.mxl_flow_id.map(|id| flow.unwrap_or(id));
+        if *active != before {
+            self.touch(ResourceType::Sender, key);
+        }
     }
 
     pub(crate) fn conn_mut(&mut self, role: Role, key: &str) -> Option<&mut ConnectionState> {
@@ -698,8 +757,10 @@ impl Model {
     }
 }
 
-pub(crate) fn constraints_json(domains: &[MxlDomain]) -> Value {
-    let domain = if domains.is_empty() {
+pub(crate) fn constraints_json(domains: &[MxlDomain], fixed: FixedIds) -> Value {
+    let domain = if let Some(own) = fixed.0 {
+        json!({"enum": [own.to_string()]})
+    } else if domains.is_empty() {
         json!({})
     } else {
         let mut ids: Vec<String> = domains.iter().map(|d| d.id.to_string()).collect();
@@ -707,7 +768,11 @@ pub(crate) fn constraints_json(domains: &[MxlDomain]) -> Value {
         ids.dedup();
         json!({"enum": ids})
     };
-    json!([{"mxl_domain_id": domain, "mxl_flow_id": {}}])
+    let flow = match fixed.1 {
+        Some(own) => json!({"enum": [own.to_string()]}),
+        None => json!({}),
+    };
+    json!([{"mxl_domain_id": domain, "mxl_flow_id": flow}])
 }
 
 fn peer_fields(value: &mut Value, role: Role, peer: Option<Uuid>) {

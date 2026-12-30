@@ -190,6 +190,7 @@ pub struct NodeImplementation {
     pub(crate) on_resolve_auto: Option<ResolveAuto>,
     pub(crate) domains: Option<DomainProvider>,
     pub(crate) on_connections_changed: Option<ConnectionsChanged>,
+    pub(crate) fixed_sender_ids: bool,
     pub(crate) clock: SharedClock,
 }
 
@@ -204,6 +205,7 @@ impl NodeImplementation {
             on_resolve_auto: None,
             domains: None,
             on_connections_changed: None,
+            fixed_sender_ids: false,
             clock: Arc::new(SystemClock),
         }
     }
@@ -235,6 +237,22 @@ impl NodeImplementation {
         self
     }
 
+    /// Every Sender writes only the MXL flow and domain its
+    /// [`crate::Sender::mxl_flow_id`] and [`crate::Sender::mxl_domain_id`] name; a
+    /// controller cannot choose others. An id that is `None` there is not fixed.
+    ///
+    /// - `/constraints` lists exactly these ids, and a PATCH or bulk entry with another
+    ///   one is refused with 400 before anything is staged or scheduled.
+    /// - `null` and `"auto"` stand for the Sender's own id. [`Self::on_resolve_auto`]
+    ///   is not asked for it.
+    /// - An id that was staged, active or saved before the application changed it
+    ///   becomes the new one, in [`crate::Node::insert_sender`] and
+    ///   [`crate::Node::restore`]. `master_enable` stays as it was.
+    pub fn fixed_sender_ids(mut self) -> Self {
+        self.fixed_sender_ids = true;
+        self
+    }
+
     /// Use another TAI clock (tests).
     pub fn clock(mut self, clock: SharedClock) -> Self {
         self.clock = clock;
@@ -247,6 +265,7 @@ impl fmt::Debug for NodeImplementation {
         f.debug_struct("NodeImplementation")
             .field("on_resolve_auto", &self.on_resolve_auto.is_some())
             .field("domains", &self.domains.is_some())
+            .field("fixed_sender_ids", &self.fixed_sender_ids)
             .field(
                 "on_connections_changed",
                 &self.on_connections_changed.is_some(),

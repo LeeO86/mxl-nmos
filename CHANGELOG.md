@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+Nothing changes for an application that does not call the new function.
+
+- New `NodeImplementation::fixed_sender_ids()`, for applications whose Senders write one
+  given flow in one given domain (`Sender::mxl_flow_id`, `Sender::mxl_domain_id`).
+  - `/constraints` lists exactly these ids. A PATCH or bulk entry with another id is
+    refused with 400, also when it is only staged or scheduled, and `/staged` stays as it
+    was (BCP-007-03). Without it, the crate stages such an id and the application can only
+    refuse the activation (500).
+  - `null` and `"auto"` stand for the Sender's own ids; `/active` shows these.
+  - When the application inserts the Sender again with new ids, `/staged`, `/active` and a
+    pending scheduled activation follow. `restore()` gives a saved Sender its ids of today
+    and keeps `master_enable`, so a Sender that was off stays off.
+
 ## 0.1.2 - 2026-12-28
 
 Bug fixes for activations and shutdown, and a new call for `/readyz`. No settings change.

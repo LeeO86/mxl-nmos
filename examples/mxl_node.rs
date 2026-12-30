@@ -8,7 +8,8 @@
 //! ```
 //!
 //! The node listens on `NMOS_PORT` (default 3312). It announces one MXL domain,
-//! whose id is derived from the seed; it reads and writes no MXL data.
+//! whose id is derived from the seed; it reads and writes no MXL data. With
+//! `EXAMPLE_FIXED_SENDER_IDS=1` a controller cannot choose the sender's ids.
 
 use std::time::Duration;
 
@@ -62,6 +63,11 @@ async fn main() {
         })
     })
     .domains(move || domains.clone());
+    let implementation = if std::env::var_os("EXAMPLE_FIXED_SENDER_IDS").is_some() {
+        implementation.fixed_sender_ids()
+    } else {
+        implementation
+    };
 
     let node = match Node::new(settings, implementation) {
         Ok(node) => node,

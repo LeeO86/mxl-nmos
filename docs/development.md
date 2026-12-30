@@ -48,7 +48,7 @@ python3 -m venv /tmp/nmos-venv
 /tmp/nmos-venv/bin/pip install -r /tmp/nmos-testing/requirements.txt
 
 cargo build --example mxl_node
-ci/amwa.sh off target/debug/examples/mxl_node     # DNS-SD off, nmos-cpp registry
+ci/amwa.sh off target/debug/examples/mxl_node     # DNS-SD off, nmos-cpp registry, fixed sender ids
 
 cargo build --example mxl_node --features dns-sd --target-dir target/dns-sd
 ci/amwa.sh on target/dns-sd/debug/examples/mxl_node   # DNS-SD on, mock registries over mDNS
