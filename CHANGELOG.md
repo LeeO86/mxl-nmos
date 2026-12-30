@@ -1,7 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## 0.1.3 - 2026-12-30
 
+Senders with fixed ids refuse other ids at once, as BCP-007-03 asks.
 Nothing changes for an application that does not call the new function.
 
 - New `NodeImplementation::fixed_sender_ids()`, for applications whose Senders write one
